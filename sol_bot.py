@@ -7,14 +7,17 @@ CHAT_ID = os.environ.get("CHAT_ID")
 # -----------------
 
 def get_data():
-    """Получает цену SOL и курсы валют одним запросом"""
+    """Получает цену SOL во всех валютах сразу"""
     url = "https://api.coingecko.com/api/v3/simple/price"
+    # Запрашиваем все нужные валюты сразу
+    currencies = "usd,rub,aed,bhd,egp,jod,kwd,sar,qar,inr,ils,kes,omr," \
+                 "aud,hkd,jpy,krw,nzd,twd,vnd,idr,cny,sgd,myr,php,thb," \
+                 "byn,uah,eur,amd,gbp,azn,kzt,chf,czk,try,kgs,gel," \
+                 "brl,ars,clp,cop,crc,mxn,cad"
+    
     params = {
         "ids": "solana",
-        "vs_currencies": "usd,rub,aed,bhd,egp,jod,kwd,sar,qar,inr,ils,kes,omr,"
-                         "aud,hkd,jpy,krw,nzd,twd,vnd,idr,cny,sgd,myr,php,thb,"
-                         "byn,uah,eur,amd,gbp,azn,kzt,chf,czk,try,kgs,gel,"
-                         "brl,ars,clp,cop,crc,mxn,cad",
+        "vs_currencies": currencies,
         "include_24hr_change": "true"
     }
     try:
@@ -25,37 +28,44 @@ def get_data():
         print(f"Ошибка API: {e}")
         return None
 
-def smart_fmt(price, code):
-    """Умное форматирование: для крупных валют без копеек, для остальных - с точностью"""
-    # Валюты, где цена всегда большая (тысячи/миллионы)
-    large_currencies = ['KRW', 'IDR', 'VND', 'JPY', 'ARS', 'CLP', 'COP', 'CRC']
+def fmt_price(price, code):
+    """
+    Форматирование как на скрине TON:
+    - Мелкие валюты (USD, EUR, RUB): 2 знака, точка как разделитель (72.37, 6 011.50)
+    - Крупные валюты (KRW, IDR, VND): целые числа с пробелами (96 385 550)
+    """
+    if price is None: return "N/A"
     
-    if code in large_currencies:
-        # Формат: 96 385 550 (целое число с пробелами)
+    # Список валют, где цена обычно > 1000 и копеек не нужно
+    large_units = ['KRW', 'IDR', 'VND', 'JPY', 'ARS', 'CLP', 'COP', 'CRC', 'HUF']
+    
+    if code in large_units:
+        # Целое число с пробелами: 96 385 550
         return f"{int(price):,}".replace(",", " ")
     else:
-        # Формат: 6 011.50 или 72.37 (с двумя знаками и пробелами в тысячах)
+        # Число с 2 знаками и пробелами в тысячах: 6 011.50 или 72.37
+        # Python форматирование: {:,.2f} дает 6,011.50 -> заменяем запятую на пробел
         formatted = f"{price:,.2f}".replace(",", " ")
-        # Убираем лишние нули если нужно, но оставляем .00 для красоты таблицы
         return formatted
 
 def build_message(d):
     if not d: return "❌ Ошибка получения данных"
 
-    usd = d["usd"]
+    # Берем данные напрямую из API, ничего не перемножаем!
+    usd = d.get("usd", 0)
     rub = d.get("rub", 0)
     chg = d.get("usd_24h_change", 0)
+    
     arrow = "🟢" if chg >= 0 else "🔴"
     time_str = datetime.now(timezone.utc).strftime("%d.%m %H:%M UTC")
 
-    # Заголовок обычным текстом
     msg = (f"<b>SOLANA PRICE</b>\n"
-           f"<b>SOL: ${smart_fmt(usd, 'USD')}</b>\n"
-           f"💸 {smart_fmt(rub, 'RUB')} ₽\n"
+           f"<b>SOL: ${fmt_price(usd, 'USD')}</b>\n"
+           f"💸 {fmt_price(rub, 'RUB')} ₽\n"
            f"📊 24ч: {chg:+.2f}%\n"
            f"🕒 {time_str}\n\n")
 
-    # Группировка валют
+    # Группировка валют (флаги + коды)
     groups = {
         "Africa, Middle East, and India": [
             ("🇦🇪","AED"), ("🇶🇦","QAR"), ("🇧🇭","BHD"), ("🇮🇳","INR"),
@@ -83,40 +93,30 @@ def build_message(d):
 
     for region, items in groups.items():
         msg += f"<b>{region}</b>\n"
-        left, right = [], []
+        left_col = []
+        right_col = []
         
-        # Сначала формируем строки для левой и правой колонки
         for i, (flag, code) in enumerate(items):
-            rate = d.get(code.lower(), 0)
-            if not rate: continue
+            # Берем готовую цену из API по ключу валюты (например, d['aed'])
+            price = d.get(code.lower())
+            if price is None: continue
             
-            price_in_currency = usd * rate
-            val_str = smart_fmt(price_in_currency, code)
+            val_str = fmt_price(price, code)
             line = f"{flag} {code}: {val_str}"
             
             if i % 2 == 0:
-                left.append(line)
+                left_col.append(line)
             else:
-                right.append(line)
+                right_col.append(line)
         
-        # Теперь склеиваем их в таблицу
-        # Используем фиксированную ширину для левой колонки, чтобы правая начиналась ровно
-        # Но так как эмодзи имеют разную ширину в разных шрифтах, лучше использовать табуляцию или просто перенос
-        # Для Telegram лучше всего работает вариант "две строки" или "моноширинный блок"
-        # Сделаем аккуратный список с отступами
-        
-        max_len = max(len(left), len(right))
+        # Склеиваем две колонки
+        max_len = max(len(left_col), len(right_col))
         for i in range(max_len):
-            l = left[i] if i < len(left) else ""
-            r = right[i] if i < len(right) else ""
+            l = left_col[i] if i < len(left_col) else ""
+            r = right_col[i] if i < len(right_col) else ""
+            # 4 пробела между колонками для визуального разделения
+            msg += f"{l}    {r}\n" if r else f"{l}\n"
             
-            if r:
-                # Пытаемся выровнять, но эмодзи ломают выравнивание в пропорциональных шрифтах
-                # Поэтому просто ставим 4 пробела между колонками
-                msg += f"{l}    {r}\n"
-            else:
-                msg += f"{l}\n"
-                
         msg += "\n"
 
     msg += "@solanacost"
